@@ -50,6 +50,18 @@ jobs:
       - name: Generate default Android debug keystore
         run: keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
+      - name: Provide Google Sign-In resource when Firebase config is absent
+        if: ${{ !hashFiles('app/google-services.json') }}
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/google_signin_ci.xml <<EOF
+          <resources>
+              <string name="default_web_client_id">${GOOGLE_WEB_CLIENT_ID}</string>
+          </resources>
+          EOF
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
