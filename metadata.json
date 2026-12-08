@@ -1,0 +1,6 @@
+{
+  "name": "PontoCert",
+  "description": "Aplicativo de ponto eletrônico CLT com biometria, geolocalização, cálculo automático de horas extras, banco de horas, adicional noturno, feriados nacionais e relatórios em PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

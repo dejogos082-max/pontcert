@@ -1,0 +1,171 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Helper: UserWorkSettings ---
+    function isValidSettings(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.dailyShiftMinutes is int &&
+             data.dailyShiftMinutes >= 60 &&
+             data.dailyShiftMinutes <= 1440 &&
+             data.mealBreakMinutes is int &&
+             data.mealBreakMinutes >= 0 &&
+             data.mealBreakMinutes <= 360 &&
+             data.cycleResetDay is int &&
+             data.cycleResetDay >= 1 &&
+             data.cycleResetDay <= 28 &&
+             data.overtimeMode is string &&
+             data.overtimeMode in ['OVERTIME_PAY', 'TIME_BANK'] &&
+             data.requireBiometrics is bool &&
+             data.themeMode is string &&
+             data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+             data.remindersEnabled is bool &&
+             data.reminderEntryMinute is int &&
+             data.reminderEntryMinute >= 0 &&
+             data.reminderEntryMinute <= 1439 &&
+             data.reminderBreakStartMinute is int &&
+             data.reminderBreakStartMinute >= 0 &&
+             data.reminderBreakStartMinute <= 1439 &&
+             data.reminderBreakEndMinute is int &&
+             data.reminderBreakEndMinute >= 0 &&
+             data.reminderBreakEndMinute <= 1439 &&
+             data.reminderExitMinute is int &&
+             data.reminderExitMinute >= 0 &&
+             data.reminderExitMinute <= 1439 &&
+             (!('employeeName' in data) || data.employeeName == null || (data.employeeName is string && data.employeeName.size() <= 80));
+    }
+
+    // --- Validation Helper: TimePunch ---
+    function isValidPunch(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.epochMillis is int &&
+             data.epochMillis >= 946684800000 &&
+             data.epochMillis <= 4102444800000 &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.punchType is string &&
+             data.punchType in ['CLOCK_IN', 'BREAK_START', 'BREAK_END', 'CLOCK_OUT'] &&
+             data.addressLabel is string &&
+             data.addressLabel.size() <= 200 &&
+             data.biometricVerified is bool &&
+             data.manualEntry is bool &&
+             (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+             (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+             (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 200));
+    }
+
+    // --- User Settings Collection ---
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(settingId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(settingId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
+                         'overtimeMode', 'requireBiometrics', 'themeMode', 'remindersEnabled',
+                         'reminderEntryMinute', 'reminderBreakStartMinute', 'reminderBreakEndMinute',
+                         'reminderExitMinute', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'employeeName', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
+                         'overtimeMode', 'requireBiometrics', 'themeMode', 'remindersEnabled',
+                         'reminderEntryMinute', 'reminderBreakStartMinute', 'reminderBreakEndMinute',
+                         'reminderExitMinute', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidSettings(incoming(), userId);
+
+      allow update: if isValidSettings(incoming(), userId) &&
+                       isOwner(userId) &&
+                       isValidId(settingId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'employeeName', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
+                         'overtimeMode', 'requireBiometrics', 'themeMode', 'remindersEnabled',
+                         'reminderEntryMinute', 'reminderBreakStartMinute', 'reminderBreakEndMinute',
+                         'reminderExitMinute', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(settingId);
+    }
+
+    // --- User Punches Collection ---
+    match /users/{userId}/punches/{punchId} {
+      allow get: if isOwner(userId) && isValidId(punchId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(punchId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'epochMillis', 'dateKey', 'punchType',
+                         'addressLabel', 'biometricVerified', 'manualEntry',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'epochMillis', 'dateKey', 'punchType',
+                         'latitude', 'longitude', 'addressLabel',
+                         'biometricVerified', 'manualEntry', 'note',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidPunch(incoming(), userId);
+
+      allow update: if isValidPunch(incoming(), userId) &&
+                       isOwner(userId) &&
+                       isValidId(punchId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'epochMillis', 'dateKey', 'punchType',
+                         'latitude', 'longitude', 'addressLabel',
+                         'biometricVerified', 'manualEntry', 'note', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(punchId);
+    }
+  }
+}
