@@ -1,14 +1,15 @@
 package com.example.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.OvertimeMode
 import com.example.data.PontoRepository
 import com.example.data.PunchRecord
 import com.example.data.PunchType
-import com.example.data.PunchesSnapshotState
 import com.example.data.ThemeMode
+import com.example.data.TimePunch
 import com.example.data.UiState
 import com.example.data.UserWorkSettings
 import com.example.domain.CltCalculationEngine
@@ -16,9 +17,7 @@ import com.example.domain.CycleSummary
 import com.example.domain.DailyCalculation
 import com.example.domain.LocalYmd
 import com.example.system.CapturedLocation
-import com.example.system.NetworkMonitor
 import com.example.system.ReminderScheduler
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +33,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
 
 data class PontoDashboardData(
     val settings: UserWorkSettings,
@@ -42,9 +43,7 @@ data class PontoDashboardData(
     val suggestedNextPunch: PunchType,
     val cycleSummary: CycleSummary,
     val cycleOffset: Int,
-    val isOnline: Boolean,
-    val isFromCache: Boolean,
-    val hasPendingWrites: Boolean,
+    val lastReserveMillis: Long?,
     val nowMillis: Long
 )
 
@@ -59,7 +58,7 @@ class PontoViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val clockTicker = flow {
@@ -69,36 +68,22 @@ class PontoViewModel(
         }
     }
 
-    private val onlineFlow = NetworkMonitor.observeOnlineStatus(appContext)
-
-    private val settingsFlow = repository.observeSettings()
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            throw error
+    init {
+        viewModelScope.launch {
+            runCatching { repository.ensureInitializedFromReserveIfEmpty() }
         }
-
-    private val punchesFlow = repository.observePunches()
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            throw error
-        }
+    }
 
     val uiState: StateFlow<UiState<PontoDashboardData>> = combine(
-        settingsFlow,
-        punchesFlow,
+        repository.observeSettings(),
+        repository.observePunches(),
         _cycleOffset,
-        onlineFlow,
+        repository.lastReserveMillis,
         clockTicker
-    ) { settings, snapshot: PunchesSnapshotState, offset, isOnline, nowMillis ->
+    ) { settings, records, offset, lastReserve, nowMillis ->
         val today = LocalYmd.today()
         val todayKey = today.toDateKey()
-        val todayRecords = snapshot.records.filter { it.punch.dateKey == todayKey }
+        val todayRecords = records.filter { it.punch.dateKey == todayKey }
         val todayCalc = CltCalculationEngine.calculateDay(
             date = today,
             dayRecords = todayRecords,
@@ -107,7 +92,7 @@ class PontoViewModel(
         )
         val suggestedNext = CltCalculationEngine.suggestNextPunchType(todayRecords)
         val summary = CltCalculationEngine.calculateCycleSummary(
-            allRecords = snapshot.records,
+            allRecords = records,
             settings = settings,
             cycleOffset = offset,
             referenceDate = today,
@@ -115,25 +100,19 @@ class PontoViewModel(
         )
         PontoDashboardData(
             settings = settings,
-            allRecords = snapshot.records,
+            allRecords = records,
             todayCalc = todayCalc,
             suggestedNextPunch = suggestedNext,
             cycleSummary = summary,
             cycleOffset = offset,
-            isOnline = isOnline,
-            isFromCache = snapshot.isFromCache,
-            hasPendingWrites = snapshot.hasPendingWrites,
+            lastReserveMillis = lastReserve,
             nowMillis = nowMillis
         )
     }
         .map<PontoDashboardData, UiState<PontoDashboardData>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            emit(UiState.Error(rootError.message ?: "Erro ao carregar registros do PontoCert."))
+            if (error is CancellationException) throw error
+            emit(UiState.Error(error.message ?: "Erro ao carregar dados locais do PontoCert."))
         }
         .stateIn(
             scope = viewModelScope,
@@ -149,6 +128,21 @@ class PontoViewModel(
         _cycleOffset.value = 0
     }
 
+    fun completeOnboarding(configuredSettings: UserWorkSettings) {
+        viewModelScope.launch {
+            val finalSettings = configuredSettings.copy(onboardingCompleted = true)
+            val result = repository.saveSettings(finalSettings)
+            if (result.isSuccess) {
+                ReminderScheduler.syncFromSettings(appContext, finalSettings)
+                _messages.tryEmit("Configuração inicial concluída! Tudo pronto no PontoCert.")
+            } else {
+                _messages.tryEmit(
+                    result.exceptionOrNull()?.localizedMessage ?: "Erro ao salvar configuração inicial."
+                )
+            }
+        }
+    }
+
     fun registerPunch(
         punchType: PunchType,
         location: CapturedLocation,
@@ -159,10 +153,11 @@ class PontoViewModel(
             _isBusy.value = true
             val now = System.currentTimeMillis()
             val dateKey = LocalYmd.fromEpochMillis(now).toDateKey()
-            val result = repository.addPunch(
+            val punch = TimePunch(
+                id = UUID.randomUUID().toString(),
                 epochMillis = now,
                 dateKey = dateKey,
-                punchType = punchType,
+                punchType = punchType.name,
                 latitude = location.latitude,
                 longitude = location.longitude,
                 addressLabel = location.addressLabel,
@@ -170,11 +165,12 @@ class PontoViewModel(
                 manualEntry = false,
                 note = note
             )
+            val result = repository.addPunch(punch)
             _isBusy.value = false
             if (result.isSuccess) {
                 ReminderScheduler.markPunchLoggedToday(appContext, punchType)
                 val timeStr = CltCalculationEngine.formatTimeOfDay(now)
-                _messages.tryEmit("${punchType.labelPt} registrada às $timeStr")
+                _messages.tryEmit("${punchType.labelPt} registrada às $timeStr (salva localmente)")
             } else {
                 _messages.tryEmit(
                     result.exceptionOrNull()?.localizedMessage
@@ -194,10 +190,11 @@ class PontoViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val epoch = date.toCalendar(hour, minute).timeInMillis
-            val result = repository.addPunch(
+            val punch = TimePunch(
+                id = UUID.randomUUID().toString(),
                 epochMillis = epoch,
                 dateKey = date.toDateKey(),
-                punchType = punchType,
+                punchType = punchType.name,
                 latitude = null,
                 longitude = null,
                 addressLabel = "Registro manual",
@@ -205,12 +202,21 @@ class PontoViewModel(
                 manualEntry = true,
                 note = note
             )
+            val result = repository.addPunch(punch)
             _isBusy.value = false
             if (result.isSuccess) {
                 if (date == LocalYmd.today()) {
                     ReminderScheduler.markPunchLoggedToday(appContext, punchType)
                 }
-                _messages.tryEmit("Ponto manual salvo (${date.toShortBr()} ${String.format("%02d:%02d", hour, minute)})")
+                _messages.tryEmit(
+                    String.format(
+                        Locale.US,
+                        "Ponto manual salvo (%s %02d:%02d)",
+                        date.toShortBr(),
+                        hour,
+                        minute
+                    )
+                )
             } else {
                 _messages.tryEmit(
                     result.exceptionOrNull()?.localizedMessage ?: "Falha ao salvar registro manual."
@@ -220,7 +226,7 @@ class PontoViewModel(
     }
 
     fun updatePunch(
-        punchId: String,
+        existing: TimePunch,
         date: LocalYmd,
         hour: Int,
         minute: Int,
@@ -230,13 +236,13 @@ class PontoViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val epoch = date.toCalendar(hour, minute).timeInMillis
-            val result = repository.updatePunch(
-                punchId = punchId,
+            val updated = existing.copy(
                 epochMillis = epoch,
                 dateKey = date.toDateKey(),
-                punchType = punchType,
+                punchType = punchType.name,
                 note = note
             )
+            val result = repository.updatePunch(updated)
             _isBusy.value = false
             if (result.isSuccess) {
                 _messages.tryEmit("Registro atualizado com sucesso.")
@@ -267,9 +273,9 @@ class PontoViewModel(
         viewModelScope.launch {
             val result = repository.saveSettings(updated)
             if (result.isSuccess) {
-                ReminderScheduler.syncReminders(appContext, updated)
+                ReminderScheduler.syncFromSettings(appContext, updated)
                 if (showToast) {
-                    _messages.tryEmit("Configurações salvas.")
+                    _messages.tryEmit("Configurações e alertas salvos localmente.")
                 }
             } else {
                 _messages.tryEmit(
@@ -285,5 +291,32 @@ class PontoViewModel(
 
     fun updateThemeMode(current: UserWorkSettings, themeMode: ThemeMode) {
         updateSettings(current.copy(themeMode = themeMode.name), showToast = false)
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.exportBackupToUri(uri)
+            _isBusy.value = false
+            result.onSuccess { count ->
+                _messages.tryEmit("Backup JSON exportado com $count batidas registradas.")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Erro ao exportar backup JSON.")
+            }
+        }
+    }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.restoreBackupFromUri(uri)
+            _isBusy.value = false
+            result.onSuccess { (restoredSettings, count) ->
+                ReminderScheduler.syncFromSettings(appContext, restoredSettings)
+                _messages.tryEmit("Backup restaurado com sucesso ($count batidas recuperadas).")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Arquivo de backup inválido ou corrompido.")
+            }
+        }
     }
 }

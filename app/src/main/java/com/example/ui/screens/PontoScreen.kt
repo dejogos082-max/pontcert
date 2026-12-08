@@ -31,15 +31,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,7 +44,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,8 +79,8 @@ import com.example.data.PunchType
 import com.example.data.TimePunch
 import com.example.domain.CltCalculationEngine
 import com.example.domain.LocalYmd
-import com.example.system.BiometricCheckResult
 import com.example.system.BiometricHelper
+import com.example.system.CapturedLocation
 import com.example.system.LocationHelper
 import com.example.ui.PontoDashboardData
 import com.example.ui.components.ManualPunchDialog
@@ -102,9 +98,9 @@ import java.util.Locale
 fun PontoScreen(
     data: PontoDashboardData,
     isBusy: Boolean,
-    onRegisterPunch: (PunchType, com.example.system.CapturedLocation, Boolean) -> Unit,
+    onRegisterPunch: (PunchType, CapturedLocation, Boolean) -> Unit,
     onAddManualPunch: (LocalYmd, Int, Int, PunchType, String) -> Unit,
-    onUpdatePunch: (String, LocalYmd, Int, Int, PunchType, String) -> Unit,
+    onUpdatePunch: (TimePunch, LocalYmd, Int, Int, PunchType, String) -> Unit,
     onDeletePunch: (String) -> Unit,
     onShowSnackbar: (String) -> Unit
 ) {
@@ -141,22 +137,25 @@ fun PontoScreen(
             executeLocationAndSave(type, bioVerified = false)
             return
         }
+        val bioStatus = BiometricHelper.checkStatus(activity)
+        if (!bioStatus.canUseBiometric && !bioStatus.canUseDeviceCredential) {
+            pendingBiometricReason = bioStatus.description
+            pendingFallbackPunchType = type
+            return
+        }
         BiometricHelper.authenticateForPunch(
             activity = activity,
             title = "PontoCert • ${type.labelPt}",
             subtitle = "Use sua digital ou biometria facial para confirmar",
-            onResult = { result ->
-                when (result) {
-                    is BiometricCheckResult.Authenticated -> {
-                        executeLocationAndSave(type, bioVerified = result.usedBiometrics)
-                    }
-                    is BiometricCheckResult.Cancelled -> {
-                        onShowSnackbar(result.reason)
-                    }
-                    is BiometricCheckResult.Unavailable -> {
-                        pendingBiometricReason = result.reason
-                        pendingFallbackPunchType = type
-                    }
+            onSuccess = {
+                executeLocationAndSave(type, bioVerified = bioStatus.canUseBiometric)
+            },
+            onError = { reason ->
+                if (reason.contains("cancelada", ignoreCase = true)) {
+                    onShowSnackbar(reason)
+                } else {
+                    pendingBiometricReason = reason
+                    pendingFallbackPunchType = type
                 }
             }
         )
@@ -165,7 +164,6 @@ fun PontoScreen(
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        // Proceed regardless of grant so user is never blocked from clocking in
         startBiometricOrSave(selectedType)
     }
 
@@ -196,12 +194,9 @@ fun PontoScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Top Sync & Offline Status Bar
+            // Top Local Storage & Cycle Status Banner
             item {
-                SyncStatusBanner(
-                    isOnline = data.isOnline,
-                    hasPendingWrites = data.hasPendingWrites,
-                    pendingCount = data.cycleSummary.pendingSyncCount,
+                LocalStorageStatusBanner(
                     cycleLabel = "Ciclo dia ${data.settings.cycleResetDay}: ${data.cycleSummary.period.shortRange()}"
                 )
             }
@@ -230,13 +225,21 @@ fun PontoScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            // Live Status Badges Row
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (data.todayCalc.hasOpenShift) {
                                     PulsingActiveBadge()
+                                }
+                                if (data.settings.scheduledShiftEnabled) {
+                                    val s = CltCalculationEngine.formatMinuteOfDay(data.settings.scheduledStartMinute)
+                                    val e = CltCalculationEngine.formatMinuteOfDay(data.settings.scheduledEndMinute)
+                                    HeroTagPill(
+                                        text = "Turno $s – $e",
+                                        bg = Color.White.copy(alpha = 0.16f),
+                                        fg = Color.White
+                                    )
                                 }
                                 if (data.todayCalc.holiday != null) {
                                     HeroTagPill(
@@ -286,7 +289,7 @@ fun PontoScreen(
 
                             Spacer(modifier = Modifier.height(18.dp))
 
-                            // Punch Type Selector (supports unlimited daily punches)
+                            // Punch Type Selector
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -352,7 +355,7 @@ fun PontoScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = if (isLocating) "Obtendo localização GPS..." else "Registrando ponto...",
+                                        text = if (isLocating) "Obtendo localização GPS..." else "Salvando localmente...",
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                 } else {
@@ -378,9 +381,9 @@ fun PontoScreen(
 
                             Text(
                                 text = if (data.settings.requireBiometrics) {
-                                    "Digital / Biometria facial + GPS registrados automaticamente"
+                                    "Digital / Biometria facial + GPS registrados localmente"
                                 } else {
-                                    "Geolocalização GPS registrada automaticamente"
+                                    "Geolocalização GPS registrada localmente no aparelho"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.72f)
@@ -483,6 +486,57 @@ fun PontoScreen(
                             )
                         }
 
+                        // CLT Delay alert row if scheduled shift is active or delay > 0
+                        if (data.settings.scheduledShiftEnabled || today.totalDelayMinutes > 0) {
+                            val hasDelay = today.totalDelayMinutes > 0
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (hasDelay) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    pontoColors.emeraldContainer
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (hasDelay) {
+                                            "Atraso / Saída antecipada hoje (CLT)"
+                                        } else {
+                                            "Pontualidade hoje (tolerância 5/10 min CLT)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hasDelay) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            pontoColors.onEmeraldContainer
+                                        }
+                                    )
+                                    Text(
+                                        text = if (hasDelay) {
+                                            CltCalculationEngine.formatMinutes(today.totalDelayMinutes)
+                                        } else {
+                                            "No horário"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (hasDelay) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            pontoColors.onEmeraldContainer
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
                         // Cycle quick bar
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -582,7 +636,7 @@ fun PontoScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Toque em \"Bater Entrada\" acima para iniciar seu turno com biometria e localização GPS.",
+                                text = "Toque em \"Bater Entrada\" acima para iniciar seu turno com salvamento local e GPS.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -622,9 +676,9 @@ fun PontoScreen(
             initialPunch = punch,
             onDismiss = { editingPunch = null },
             onConfirm = { date, hour, minute, type, note ->
-                val id = punch.id
+                val target = punch
                 editingPunch = null
-                onUpdatePunch(id, date, hour, minute, type, note)
+                onUpdatePunch(target, date, hour, minute, type, note)
             }
         )
     }
@@ -658,14 +712,13 @@ fun PontoScreen(
         )
     }
 
-    // Graceful biometric fallback dialog when device/emulator has no biometrics enrolled
     pendingFallbackPunchType?.let { fallbackType ->
         AlertDialog(
             onDismissRequest = { pendingFallbackPunchType = null },
-            title = { Text("Biometria indisponível") },
+            title = { Text("Biometria não disponível") },
             text = {
                 Text(
-                    "${pendingBiometricReason ?: "Biometria não configurada neste aparelho."} Deseja confirmar a batida de ${fallbackType.labelPt} agora com geolocalização?"
+                    "${pendingBiometricReason ?: "Biometria não configurada neste aparelho."} Deseja registrar ${fallbackType.labelPt} agora sem biometria ou abrir as configurações de digital?"
                 )
             },
             confirmButton = {
@@ -676,12 +729,17 @@ fun PontoScreen(
                     },
                     modifier = Modifier.testTag("confirm_fallback_punch_button")
                 ) {
-                    Text("Confirmar Ponto")
+                    Text("Registrar Mesmo Assim")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingFallbackPunchType = null }) {
-                    Text("Cancelar")
+                TextButton(
+                    onClick = {
+                        pendingFallbackPunchType = null
+                        BiometricHelper.openBiometricEnrollment(context)
+                    }
+                ) {
+                    Text("Configurar Digital")
                 }
             }
         )
@@ -689,37 +747,11 @@ fun PontoScreen(
 }
 
 @Composable
-private fun SyncStatusBanner(
-    isOnline: Boolean,
-    hasPendingWrites: Boolean,
-    pendingCount: Int,
-    cycleLabel: String
-) {
+private fun LocalStorageStatusBanner(cycleLabel: String) {
     val pontoColors = LocalPontoColors.current
-    val (bg, fg, icon, text) = when {
-        !isOnline -> Quadruple(
-            pontoColors.overtime50Container,
-            pontoColors.overtime50,
-            Icons.Rounded.CloudOff,
-            "Modo Offline • Sincroniza ao reconectar"
-        )
-        hasPendingWrites || pendingCount > 0 -> Quadruple(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.primary,
-            Icons.Rounded.CloudSync,
-            "Sincronizando registros pendentes..."
-        )
-        else -> Quadruple(
-            pontoColors.emeraldContainer,
-            pontoColors.onEmeraldContainer,
-            Icons.Rounded.CloudDone,
-            "Sincronizado na nuvem"
-        )
-    }
-
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = bg,
+        color = pontoColors.emeraldContainer,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -730,25 +762,28 @@ private fun SyncStatusBanner(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Storage,
+                    contentDescription = null,
+                    tint = pontoColors.onEmeraldContainer,
+                    modifier = Modifier.size(16.dp)
+                )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = text,
+                    text = "Local • Reserva ativa",
                     style = MaterialTheme.typography.labelMedium,
-                    color = fg,
+                    color = pontoColors.onEmeraldContainer,
                     fontWeight = FontWeight.SemiBold
                 )
             }
             Text(
                 text = cycleLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = fg.copy(alpha = 0.85f)
+                color = pontoColors.onEmeraldContainer.copy(alpha = 0.85f)
             )
         }
     }
 }
-
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @Composable
 private fun PulsingActiveBadge() {
@@ -890,14 +925,6 @@ fun PunchItemCard(
                             imageVector = Icons.Rounded.VerifiedUser,
                             contentDescription = "Verificado por biometria",
                             tint = pontoColors.emerald,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    if (record.pendingSync) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudSync,
-                            contentDescription = "Aguardando sincronização",
-                            tint = pontoColors.overtime50,
                             modifier = Modifier.size(15.dp)
                         )
                     }

@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,10 +44,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,29 +58,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.AuthRepository
 import com.example.data.PontoRepository
 import com.example.data.ThemeMode
 import com.example.data.UiState
 import com.example.system.ReminderScheduler
 import com.example.ui.PontoViewModel
-import com.example.ui.auth.AuthScreen
 import com.example.ui.screens.ConfiguracoesScreen
 import com.example.ui.screens.HistoricoScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PontoScreen
 import com.example.ui.screens.RelatorioPdfScreen
 import com.example.ui.theme.PontoCertTheme
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
-class MainActivity : FragmentActivity() {
+class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -105,56 +99,15 @@ private enum class AppTab(
     AJUSTES("ajustes", "Ajustes", "Configurações CLT", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
-@Composable
-fun PontoCertRoot() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var activeThemeMode by remember { mutableStateOf(ThemeMode.SYSTEM) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    PontoCertTheme(themeMode = activeThemeMode) {
-        val user = currentUser
-        if (user == null) {
-            AuthScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser }
-            )
-        } else {
-            val uid = user.uid
-            key(uid) {
-                AuthenticatedPontoShell(
-                    userId = uid,
-                    onThemeModeUpdated = { activeThemeMode = it },
-                    onSignedOut = {
-                        activeThemeMode = ThemeMode.SYSTEM
-                        currentUser = null
-                    }
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedPontoShell(
-    userId: String,
-    onThemeModeUpdated: (ThemeMode) -> Unit,
-    onSignedOut: () -> Unit
-) {
+fun PontoCertRoot() {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val authRepository = remember(appContext) { AuthRepository(appContext) }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val viewModel: PontoViewModel = viewModel(
-        key = userId,
         factory = viewModelFactory {
             initializer {
                 PontoViewModel(
@@ -167,12 +120,9 @@ private fun AuthenticatedPontoShell(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    var activeThemeMode by remember { mutableStateOf(ThemeMode.SYSTEM) }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.PONTO) }
-
-    // Support system back gesture returning to main Ponto tab
-    BackHandler(enabled = currentTab != AppTab.PONTO) {
-        currentTab = AppTab.PONTO
-    }
+    var showBiometricWizardManually by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -182,196 +132,225 @@ private fun AuthenticatedPontoShell(
 
     LaunchedEffect(uiState) {
         val success = uiState as? UiState.Success ?: return@LaunchedEffect
-        onThemeModeUpdated(success.data.settings.parsedThemeMode())
-        ReminderScheduler.syncReminders(appContext, success.data.settings)
+        activeThemeMode = success.data.settings.parsedThemeMode()
+        if (success.data.settings.onboardingCompleted) {
+            ReminderScheduler.syncFromSettings(appContext, success.data.settings)
+        }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavigationRail = maxWidth >= 600.dp
+    PontoCertTheme(themeMode = activeThemeMode) {
+        val successData = (uiState as? UiState.Success)?.data
+        val shouldShowOnboarding = successData != null &&
+            (!successData.settings.onboardingCompleted || showBiometricWizardManually)
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = {
-                        Text(
-                            text = currentTab.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+        if (shouldShowOnboarding && successData != null) {
+            OnboardingScreen(
+                initialSettings = successData.settings,
+                isReconfiguring = showBiometricWizardManually,
+                onFinish = { configured ->
+                    showBiometricWizardManually = false
+                    viewModel.completeOnboarding(configured)
+                },
+                onCancelReconfigure = if (showBiometricWizardManually) {
+                    { showBiometricWizardManually = false }
+                } else {
+                    null
+                }
+            )
+            return@PontoCertTheme
+        }
+
+        // Support system back gesture returning to main Ponto tab
+        BackHandler(enabled = currentTab != AppTab.PONTO) {
+            currentTab = AppTab.PONTO
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavigationRail = maxWidth >= 600.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                topBar = {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            Text(
+                                text = currentTab.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground
                         )
-                    },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground
                     )
-                )
-            },
-            bottomBar = {
-                if (!useNavigationRail) {
-                    NavigationBar(
-                        windowInsets = WindowInsets.navigationBars,
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        AppTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("nav_${tab.route}")
-                            )
+                },
+                bottomBar = {
+                    if (!useNavigationRail) {
+                        NavigationBar(
+                            windowInsets = WindowInsets.navigationBars,
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            AppTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    modifier = Modifier.testTag("nav_${tab.route}")
+                                )
+                            }
                         }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useNavigationRail) {
-                    NavigationRail(
-                        modifier = Modifier.fillMaxHeight(),
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        AppTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("rail_${tab.route}")
-                            )
-                        }
-                    }
-                }
-
-                Box(
+            ) { innerPadding ->
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
+                        .fillMaxSize()
+                        .padding(innerPadding)
                 ) {
-                    when (val state = uiState) {
-                        is UiState.Loading -> {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "Carregando seus registros...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (useNavigationRail) {
+                        NavigationRail(
+                            modifier = Modifier.fillMaxHeight(),
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            AppTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    modifier = Modifier.testTag("rail_${tab.route}")
                                 )
                             }
                         }
+                    }
 
-                        is UiState.Error -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "Erro ao sincronizar dados",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = state.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        when (val state = uiState) {
+                            is UiState.Loading -> {
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Text(
+                                        text = "Carregando seus registros locais...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                        }
 
-                        is UiState.Success -> {
-                            val data = state.data
-                            when (currentTab) {
-                                AppTab.PONTO -> PontoScreen(
-                                    data = data,
-                                    isBusy = isBusy,
-                                    onRegisterPunch = { type, loc, bio ->
-                                        viewModel.registerPunch(type, loc, bio)
-                                    },
-                                    onAddManualPunch = { date, h, m, type, note ->
-                                        viewModel.addManualPunch(date, h, m, type, note)
-                                    },
-                                    onUpdatePunch = { id, date, h, m, type, note ->
-                                        viewModel.updatePunch(id, date, h, m, type, note)
-                                    },
-                                    onDeletePunch = { id -> viewModel.deletePunch(id) },
-                                    onShowSnackbar = { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                                    }
-                                )
+                            is UiState.Error -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Erro ao acessar banco local",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = state.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
 
-                                AppTab.HISTORICO -> HistoricoScreen(
-                                    data = data,
-                                    onShiftCycle = { viewModel.shiftCycle(it) },
-                                    onResetCycle = { viewModel.resetCycleToCurrent() },
-                                    onAddManualPunch = { date, h, m, type, note ->
-                                        viewModel.addManualPunch(date, h, m, type, note)
-                                    },
-                                    onUpdatePunch = { id, date, h, m, type, note ->
-                                        viewModel.updatePunch(id, date, h, m, type, note)
-                                    },
-                                    onDeletePunch = { id -> viewModel.deletePunch(id) }
-                                )
-
-                                AppTab.RELATORIO -> RelatorioPdfScreen(
-                                    data = data,
-                                    onShiftCycle = { viewModel.shiftCycle(it) },
-                                    onResetCycle = { viewModel.resetCycleToCurrent() },
-                                    onShowSnackbar = { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                                    }
-                                )
-
-                                AppTab.AJUSTES -> ConfiguracoesScreen(
-                                    settings = data.settings,
-                                    onSaveSettings = { viewModel.updateSettings(it) },
-                                    onThemeChanged = { mode ->
-                                        onThemeModeUpdated(mode)
-                                        viewModel.updateThemeMode(data.settings, mode)
-                                    },
-                                    onSignOut = {
-                                        scope.launch {
-                                            authRepository.signOut()
-                                            onSignedOut()
+                            is UiState.Success -> {
+                                val data = state.data
+                                when (currentTab) {
+                                    AppTab.PONTO -> PontoScreen(
+                                        data = data,
+                                        isBusy = isBusy,
+                                        onRegisterPunch = { type, loc, bio ->
+                                            viewModel.registerPunch(type, loc, bio)
+                                        },
+                                        onAddManualPunch = { date, h, m, type, note ->
+                                            viewModel.addManualPunch(date, h, m, type, note)
+                                        },
+                                        onUpdatePunch = { existing, date, h, m, type, note ->
+                                            viewModel.updatePunch(existing, date, h, m, type, note)
+                                        },
+                                        onDeletePunch = { id -> viewModel.deletePunch(id) },
+                                        onShowSnackbar = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
-                                    },
-                                    onShowSnackbar = { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                                    }
-                                )
+                                    )
+
+                                    AppTab.HISTORICO -> HistoricoScreen(
+                                        data = data,
+                                        onShiftCycle = { viewModel.shiftCycle(it) },
+                                        onResetCycle = { viewModel.resetCycleToCurrent() },
+                                        onAddManualPunch = { date, h, m, type, note ->
+                                            viewModel.addManualPunch(date, h, m, type, note)
+                                        },
+                                        onUpdatePunch = { existing, date, h, m, type, note ->
+                                            viewModel.updatePunch(existing, date, h, m, type, note)
+                                        },
+                                        onDeletePunch = { id -> viewModel.deletePunch(id) }
+                                    )
+
+                                    AppTab.RELATORIO -> RelatorioPdfScreen(
+                                        data = data,
+                                        onShiftCycle = { viewModel.shiftCycle(it) },
+                                        onResetCycle = { viewModel.resetCycleToCurrent() },
+                                        onShowSnackbar = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    )
+
+                                    AppTab.AJUSTES -> ConfiguracoesScreen(
+                                        settings = data.settings,
+                                        lastReserveMillis = data.lastReserveMillis,
+                                        totalPunchesCount = data.allRecords.size,
+                                        onSaveSettings = { viewModel.updateSettings(it) },
+                                        onThemeChanged = { mode ->
+                                            activeThemeMode = mode
+                                            viewModel.updateThemeMode(data.settings, mode)
+                                        },
+                                        onOpenBiometricWizard = { showBiometricWizardManually = true },
+                                        onExportBackup = { uri -> viewModel.exportBackup(uri) },
+                                        onRestoreBackup = { uri -> viewModel.restoreBackup(uri) },
+                                        onShowSnackbar = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

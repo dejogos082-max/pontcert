@@ -29,15 +29,14 @@ object PdfReportGenerator {
     suspend fun generateToShareableUri(
         context: Context,
         summary: CycleSummary,
-        settings: UserWorkSettings,
-        employeeEmail: String?
+        settings: UserWorkSettings
     ): Result<Uri> = withContext(Dispatchers.IO) {
         try {
             val reportsDir = File(context.cacheDir, "reports").apply { mkdirs() }
             val fileName = buildFileName(summary)
             val file = File(reportsDir, fileName)
             FileOutputStream(file).use { out ->
-                writePdfDocument(out, summary, settings, employeeEmail)
+                writePdfDocument(out, summary, settings)
             }
             val uri = FileProvider.getUriForFile(
                 context,
@@ -54,12 +53,11 @@ object PdfReportGenerator {
         context: Context,
         targetUri: Uri,
         summary: CycleSummary,
-        settings: UserWorkSettings,
-        employeeEmail: String?
+        settings: UserWorkSettings
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                writePdfDocument(out, summary, settings, employeeEmail)
+                writePdfDocument(out, summary, settings)
             } ?: return@withContext Result.failure(IllegalStateException("Não foi possível abrir o arquivo de destino."))
             Result.success(Unit)
         } catch (e: Exception) {
@@ -76,8 +74,7 @@ object PdfReportGenerator {
     private fun writePdfDocument(
         outputStream: OutputStream,
         summary: CycleSummary,
-        settings: UserWorkSettings,
-        employeeEmail: String?
+        settings: UserWorkSettings
     ) {
         val doc = PdfDocument()
         val petroleumColor = Color.rgb(15, 76, 92)
@@ -86,6 +83,7 @@ object PdfReportGenerator {
         val borderColor = Color.rgb(203, 217, 222)
         val textDark = Color.rgb(15, 29, 34)
         val textMuted = Color.rgb(80, 100, 108)
+        val delayRed = Color.rgb(185, 28, 28)
 
         val headerBgPaint = Paint().apply { color = petroleumColor }
         val accentPaint = Paint().apply { color = emeraldColor }
@@ -129,6 +127,12 @@ object PdfReportGenerator {
             typeface = Typeface.MONOSPACE
             isAntiAlias = true
         }
+        val delayPaint = Paint().apply {
+            color = delayRed
+            textSize = 8f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            isAntiAlias = true
+        }
         val mutedPaint = Paint().apply {
             color = textMuted
             textSize = 8f
@@ -151,7 +155,7 @@ object PdfReportGenerator {
                 subtitlePaint
             )
             c.drawText(
-                "Emitido em ${LocalYmd.today().toDisplayBr()} • Legislação CLT Brasil 2027",
+                "Emitido em ${LocalYmd.today().toDisplayBr()} • Legislação CLT Brasil 2027 • Processamento Local",
                 MARGIN,
                 65f,
                 subtitlePaint
@@ -162,23 +166,28 @@ object PdfReportGenerator {
         y = 94f
 
         // Employee & Shift Info Card
-        val infoRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + 66f)
+        val infoRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + 68f)
         canvas.drawRoundRect(infoRect, 6f, 6f, cardBgPaint)
         canvas.drawRoundRect(infoRect, 6f, 6f, borderPaint)
 
         val empName = settings.employeeName?.takeIf { it.isNotBlank() } ?: "Colaborador PontoCert"
         canvas.drawText("Colaborador: $empName", MARGIN + 12f, y + 18f, bodyBoldPaint)
-        if (!employeeEmail.isNullOrBlank()) {
-            canvas.drawText("Conta: $employeeEmail", MARGIN + 12f, y + 33f, mutedPaint)
+        val scheduleLabel = if (settings.scheduledShiftEnabled) {
+            val s = CltCalculationEngine.formatMinuteOfDay(settings.scheduledStartMinute)
+            val e = CltCalculationEngine.formatMinuteOfDay(settings.scheduledEndMinute)
+            "Turno Fixo: $s às $e (Tolerância CLT 5/10 min)"
+        } else {
+            "Turno Fixo: Não definido (jornada flexível)"
         }
+        canvas.drawText(scheduleLabel, MARGIN + 12f, y + 34f, mutedPaint)
         canvas.drawText(
-            "Jornada Contratual: ${CltCalculationEngine.formatMinutes(settings.dailyShiftMinutes)}/dia  •  Intervalo: ${CltCalculationEngine.formatMinutes(settings.mealBreakMinutes)}",
+            "Jornada: ${CltCalculationEngine.formatMinutes(settings.dailyShiftMinutes)}/dia  •  Intervalo: ${CltCalculationEngine.formatMinutes(settings.mealBreakMinutes)}",
             MARGIN + 12f,
-            y + 49f,
+            y + 51f,
             bodyPaint
         )
         canvas.drawText(
-            "Regime Ativo: ${summary.overtimeMode.labelPt}",
+            "Regime: ${summary.overtimeMode.labelPt}",
             MARGIN + 315f,
             y + 18f,
             bodyBoldPaint
@@ -192,14 +201,20 @@ object PdfReportGenerator {
         canvas.drawText(
             "Extras: 50% úteis/sáb • 100% dom/feriados",
             MARGIN + 315f,
-            y + 49f,
+            y + 51f,
             mutedPaint
         )
-        y += 82f
+        y += 84f
 
         // KPI Summary Grid (2 rows x 3 cols)
         canvas.drawText("RESUMO CONSOLIDADO DO PERÍODO", MARGIN, y, sectionPaint)
         y += 10f
+
+        val sixthKpi = if (settings.scheduledShiftEnabled || summary.totalDelayMinutes > 0) {
+            "Atrasos / Saída Ant. (CLT)" to CltCalculationEngine.formatMinutes(summary.totalDelayMinutes)
+        } else {
+            "Dias Registrados" to "${summary.totalDaysWorked} dias"
+        }
 
         val kpis = listOf(
             "Horas Trabalhadas (CLT)" to CltCalculationEngine.formatMinutes(summary.totalCltWorkedMinutes),
@@ -211,7 +226,7 @@ object PdfReportGenerator {
             } else {
                 "Horas Normais" to CltCalculationEngine.formatMinutes(summary.totalRegularMinutes)
             },
-            "Dias Registrados" to "${summary.totalDaysWorked} dias"
+            sixthKpi
         )
 
         val cardW = (PAGE_WIDTH - MARGIN * 2 - 16f) / 3f
@@ -256,7 +271,8 @@ object PdfReportGenerator {
                     "${CltCalculationEngine.formatTimeOfDay(it.punch.epochMillis)} (${it.punch.parsedPunchType().shortLabel})"
                 }
                 val locationLine = day.records.firstOrNull()?.punch?.addressLabel.orEmpty()
-                val rowHeight = if (locationLine.isNotBlank() || day.holiday != null) 34f else 22f
+                val hasMetaLine = locationLine.isNotBlank() || day.holiday != null || day.totalDelayMinutes > 0
+                val rowHeight = if (hasMetaLine) 34f else 22f
 
                 if (y + rowHeight > PAGE_HEIGHT - 70f) {
                     doc.finishPage(page)
@@ -279,12 +295,20 @@ object PdfReportGenerator {
                 canvas.drawText(CltCalculationEngine.formatMinutes(day.overtime100Minutes), MARGIN + 395f, y + 12f, monoPaint)
                 canvas.drawText(CltCalculationEngine.formatMinutes(day.nightReducedMinutes), MARGIN + 450f, y + 12f, monoPaint)
 
-                if (day.holiday != null || locationLine.isNotBlank()) {
-                    val meta = buildString {
-                        if (day.holiday != null) append("Feriado: ${day.holiday.name}  •  ")
-                        if (locationLine.isNotBlank()) append("Local: ${locationLine.take(72)}")
+                if (hasMetaLine) {
+                    val metaParts = buildList {
+                        if (day.totalDelayMinutes > 0) {
+                            add("Atraso/Saída ant.: ${CltCalculationEngine.formatMinutes(day.totalDelayMinutes)}")
+                        }
+                        if (day.holiday != null) add("Feriado: ${day.holiday.name}")
+                        if (locationLine.isNotBlank()) add("Local: ${locationLine.take(64)}")
                     }
-                    canvas.drawText(meta, MARGIN + 6f, y + 25f, mutedPaint)
+                    canvas.drawText(
+                        metaParts.joinToString("  •  "),
+                        MARGIN + 6f,
+                        y + 25f,
+                        if (day.totalDelayMinutes > 0) delayPaint else mutedPaint
+                    )
                 }
 
                 canvas.drawLine(MARGIN, y + rowHeight - 2f, PAGE_WIDTH - MARGIN, y + rowHeight - 2f, borderPaint)

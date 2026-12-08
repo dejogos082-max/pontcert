@@ -18,7 +18,6 @@ class CltCalculationEngineTest {
         return PunchRecord(
             punch = TimePunch(
                 id = "${date.toDateKey()}_${hour}_${minute}_${type.name}",
-                userId = "u1",
                 epochMillis = date.toCalendar(hour, minute).timeInMillis,
                 dateKey = date.toDateKey(),
                 punchType = type.name,
@@ -29,11 +28,8 @@ class CltCalculationEngineTest {
 
     @Test
     fun testBrazilianHolidays2027() {
-        // Good Friday 2027 = March 26
         assertTrue(BrazilianHolidays.isNationalHoliday(LocalYmd(2027, 3, 26)))
-        // Consciencia Negra (Lei 14.759/2023) = Nov 20
         assertTrue(BrazilianHolidays.isNationalHoliday(LocalYmd(2027, 11, 20)))
-        // Tiradentes = April 21
         assertTrue(BrazilianHolidays.isNationalHoliday(LocalYmd(2027, 4, 21)))
     }
 
@@ -50,14 +46,12 @@ class CltCalculationEngineTest {
 
     @Test
     fun testNightShiftReducedHour52m30s() {
-        // 22:00 to 05:00 = 7h clock (420 min) -> 8h CLT reduced (480 min)
         val date = LocalYmd(2027, 6, 15) // Tuesday
         val nextDay = date.plusDays(1)
         val records = listOf(
             PunchRecord(
                 TimePunch(
                     id = "n1",
-                    userId = "u1",
                     epochMillis = date.toCalendar(22, 0).timeInMillis,
                     dateKey = date.toDateKey(),
                     punchType = PunchType.CLOCK_IN.name
@@ -66,7 +60,6 @@ class CltCalculationEngineTest {
             PunchRecord(
                 TimePunch(
                     id = "n2",
-                    userId = "u1",
                     epochMillis = nextDay.toCalendar(5, 0).timeInMillis,
                     dateKey = date.toDateKey(),
                     punchType = PunchType.CLOCK_OUT.name
@@ -85,7 +78,6 @@ class CltCalculationEngineTest {
 
     @Test
     fun testHoliday100AndMultipleDailyPunches() {
-        // April 21, 2027 (Tiradentes - Wednesday national holiday)
         val holiday = LocalYmd(2027, 4, 21)
         val records = listOf(
             punch(holiday, 8, 0, PunchType.CLOCK_IN),
@@ -105,5 +97,53 @@ class CltCalculationEngineTest {
         assertEquals(0, calc.overtime50Minutes)
         assertEquals(480, calc.overtime100Minutes)
         assertEquals(480, calc.timeBankDeltaMinutes)
+    }
+
+    @Test
+    fun testCltDelayTolerance5PerPunch10Daily() {
+        val workday = LocalYmd(2027, 6, 16) // Wednesday
+        val settings = UserWorkSettings(
+            scheduledShiftEnabled = true,
+            scheduledStartMinute = 8 * 60, // 08:00
+            scheduledEndMinute = 17 * 60   // 17:00
+        )
+
+        // 5 min late + 5 min early exit = 10 min total -> within CLT Art. 58 §1º tolerance => 0 delay
+        val withinTolerance = listOf(
+            punch(workday, 8, 5, PunchType.CLOCK_IN),
+            punch(workday, 16, 55, PunchType.CLOCK_OUT)
+        )
+        val calcOk = CltCalculationEngine.calculateDay(workday, withinTolerance, settings)
+        assertEquals(0, calcOk.lateMinutes)
+        assertEquals(0, calcOk.earlyExitMinutes)
+        assertEquals(0, calcOk.totalDelayMinutes)
+
+        // 6 min late -> exceeds 5 min per punch => full 6 min counted
+        val exceedPunch = listOf(
+            punch(workday, 8, 6, PunchType.CLOCK_IN),
+            punch(workday, 17, 0, PunchType.CLOCK_OUT)
+        )
+        val calcLate = CltCalculationEngine.calculateDay(workday, exceedPunch, settings)
+        assertEquals(6, calcLate.lateMinutes)
+        assertEquals(0, calcLate.earlyExitMinutes)
+        assertEquals(6, calcLate.totalDelayMinutes)
+
+        // 5 min late + 6 min early exit = 11 min -> exceeds both limits => 11 min counted
+        val exceedDaily = listOf(
+            punch(workday, 8, 5, PunchType.CLOCK_IN),
+            punch(workday, 16, 54, PunchType.CLOCK_OUT)
+        )
+        val calcBoth = CltCalculationEngine.calculateDay(workday, exceedDaily, settings)
+        assertEquals(5, calcBoth.lateMinutes)
+        assertEquals(6, calcBoth.earlyExitMinutes)
+        assertEquals(11, calcBoth.totalDelayMinutes)
+
+        // Disabled shift schedule -> always 0 delay
+        val calcDisabled = CltCalculationEngine.calculateDay(
+            workday,
+            exceedDaily,
+            settings.copy(scheduledShiftEnabled = false)
+        )
+        assertEquals(0, calcDisabled.totalDelayMinutes)
     }
 }

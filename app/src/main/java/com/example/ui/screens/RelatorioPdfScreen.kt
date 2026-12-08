@@ -53,8 +53,6 @@ import com.example.system.PdfReportGenerator
 import com.example.ui.PontoDashboardData
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalPontoColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 @Composable
@@ -68,7 +66,6 @@ fun RelatorioPdfScreen(
     val scope = rememberCoroutineScope()
     val pontoColors = LocalPontoColors.current
     val summary = data.cycleSummary
-    val userEmail = remember { Firebase.auth.currentUser?.email }
 
     var isGenerating by remember { mutableStateOf(false) }
 
@@ -82,8 +79,7 @@ fun RelatorioPdfScreen(
                     context = context,
                     targetUri = uri,
                     summary = summary,
-                    settings = data.settings,
-                    employeeEmail = userEmail
+                    settings = data.settings
                 )
                 isGenerating = false
                 if (result.isSuccess) {
@@ -150,7 +146,7 @@ fun RelatorioPdfScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Formato A4 com resumo CLT 2027, geolocalização e assinatura.",
+                                    text = "Formato A4 com resumo CLT 2027, atrasos, geolocalização e assinatura.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -196,8 +192,7 @@ fun RelatorioPdfScreen(
                                         val result = PdfReportGenerator.generateToShareableUri(
                                             context = context,
                                             summary = summary,
-                                            settings = data.settings,
-                                            employeeEmail = userEmail
+                                            settings = data.settings
                                         )
                                         isGenerating = false
                                         result.onSuccess { uri ->
@@ -272,6 +267,12 @@ fun RelatorioPdfScreen(
                             "Adicional Noturno 20% (52m30s)",
                             "${CltCalculationEngine.formatMinutes(summary.totalNightReducedMinutes)} (${CltCalculationEngine.formatMinutes(summary.totalNightClockMinutes)} relógio)"
                         )
+                        if (data.settings.scheduledShiftEnabled || summary.totalDelayMinutes > 0) {
+                            PdfPreviewRow(
+                                "Atrasos / Saída Antecipada (CLT)",
+                                CltCalculationEngine.formatMinutes(summary.totalDelayMinutes)
+                            )
+                        }
                         if (summary.overtimeMode == OvertimeMode.TIME_BANK) {
                             PdfPreviewRow(
                                 "Saldo Banco de Horas",
@@ -353,6 +354,13 @@ fun RelatorioPdfScreen(
                                         text = "+${CltCalculationEngine.formatMinutes(extraTotal)} extra",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = pontoColors.emerald
+                                    )
+                                }
+                                if (day.totalDelayMinutes > 0) {
+                                    Text(
+                                        text = "Atraso ${CltCalculationEngine.formatMinutes(day.totalDelayMinutes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
                                     )
                                 }
                             }

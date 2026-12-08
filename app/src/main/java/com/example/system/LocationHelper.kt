@@ -11,9 +11,9 @@ import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import com.google.android.gms.tasks.Task
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -56,11 +56,11 @@ object LocationHelper {
                 val current = fusedClient.getCurrentLocation(
                     Priority.PRIORITY_BALANCED_POWER_ACCURACY,
                     cts.token
-                ).await()
-                current ?: fusedClient.lastLocation.await()
+                ).awaitOrNull()
+                current ?: fusedClient.lastLocation.awaitOrNull()
             } catch (_: Exception) {
                 try {
-                    fusedClient.lastLocation.await()
+                    fusedClient.lastLocation.awaitOrNull()
                 } catch (_: Exception) {
                     null
                 }
@@ -130,6 +130,14 @@ object LocationHelper {
             parts.joinToString(", ")
         } else {
             addr.getAddressLine(0) ?: ""
+        }
+    }
+
+    private suspend fun <T> Task<T>.awaitOrNull(): T? = suspendCancellableCoroutine { cont ->
+        addOnCompleteListener { task ->
+            if (cont.isActive) {
+                cont.resume(if (task.isSuccessful) task.result else null)
+            }
         }
     }
 }

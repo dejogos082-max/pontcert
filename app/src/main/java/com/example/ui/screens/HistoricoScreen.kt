@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
@@ -69,9 +68,9 @@ import com.example.ui.theme.LocalPontoColors
 private enum class HistoryFilter(val label: String) {
     ALL("Todos"),
     OVERTIME("Com Extras"),
+    DELAYS("Com Atraso"),
     HOLIDAY_WEEKEND("Fins de Sem. / Feriados"),
-    NIGHT("Noturno"),
-    PENDING_SYNC("Pendente Sync")
+    NIGHT("Noturno")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -81,7 +80,7 @@ fun HistoricoScreen(
     onShiftCycle: (Int) -> Unit,
     onResetCycle: () -> Unit,
     onAddManualPunch: (LocalYmd, Int, Int, PunchType, String) -> Unit,
-    onUpdatePunch: (String, LocalYmd, Int, Int, PunchType, String) -> Unit,
+    onUpdatePunch: (TimePunch, LocalYmd, Int, Int, PunchType, String) -> Unit,
     onDeletePunch: (String) -> Unit
 ) {
     val summary = data.cycleSummary
@@ -95,9 +94,9 @@ fun HistoricoScreen(
         when (selectedFilter) {
             HistoryFilter.ALL -> summary.days
             HistoryFilter.OVERTIME -> summary.days.filter { it.overtime50Minutes > 0 || it.overtime100Minutes > 0 }
+            HistoryFilter.DELAYS -> summary.days.filter { it.totalDelayMinutes > 0 }
             HistoryFilter.HOLIDAY_WEEKEND -> summary.days.filter { it.isSunday || it.isSaturday || it.holiday != null }
             HistoryFilter.NIGHT -> summary.days.filter { it.nightReducedMinutes > 0 }
-            HistoryFilter.PENDING_SYNC -> summary.days.filter { it.hasPendingSync }
         }
     }
 
@@ -218,6 +217,48 @@ fun HistoricoScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        if (data.settings.scheduledShiftEnabled || summary.totalDelayMinutes > 0) {
+                            val hasDelays = summary.totalDelayMinutes > 0
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (hasDelays) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Atrasos / Saída Antecipada no Ciclo (CLT 5/10 min)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hasDelays) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                    Text(
+                                        text = CltCalculationEngine.formatMinutes(summary.totalDelayMinutes),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (hasDelays) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -266,7 +307,7 @@ fun HistoricoScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Todos os seus registros ficam acessíveis offline e sincronizam automaticamente quando conectado.",
+                                text = "Todos os seus registros ficam armazenados localmente com reserva automática no aparelho.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -306,9 +347,9 @@ fun HistoricoScreen(
             initialPunch = punch,
             onDismiss = { editingPunch = null },
             onConfirm = { date, hour, minute, type, note ->
-                val id = punch.id
+                val target = punch
                 editingPunch = null
-                onUpdatePunch(id, date, hour, minute, type, note)
+                onUpdatePunch(target, date, hour, minute, type, note)
             }
         )
     }
@@ -460,24 +501,11 @@ private fun DayHistoryExpandableCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "${day.date.dayOfWeekShortPt()}, ${day.date.toDisplayBr()}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (day.hasPendingSync) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudSync,
-                                contentDescription = "Aguardando sincronização",
-                                tint = pontoColors.overtime50,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
+                    Text(
+                        text = "${day.date.dayOfWeekShortPt()}, ${day.date.toDisplayBr()}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
 
                     Spacer(modifier = Modifier.height(4.dp))
 
@@ -523,6 +551,13 @@ private fun DayHistoryExpandableCard(
                                 text = "Noturno: ${CltCalculationEngine.formatMinutes(day.nightReducedMinutes)}",
                                 bg = pontoColors.nightShiftContainer,
                                 fg = pontoColors.nightShift
+                            )
+                        }
+                        if (day.totalDelayMinutes > 0) {
+                            SmallDayBadge(
+                                text = "Atraso: ${CltCalculationEngine.formatMinutes(day.totalDelayMinutes)}",
+                                bg = MaterialTheme.colorScheme.errorContainer,
+                                fg = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
                         if (overtimeMode == OvertimeMode.TIME_BANK && day.deficitMinutes > 0) {

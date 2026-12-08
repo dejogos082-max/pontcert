@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,14 +23,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -45,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,32 +60,43 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.LocalBackupManager
 import com.example.data.OvertimeMode
 import com.example.data.ThemeMode
 import com.example.data.UserWorkSettings
 import com.example.domain.CltCalculationEngine
+import com.example.system.BiometricHelper
 import com.example.system.ReminderScheduler
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalPontoColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConfiguracoesScreen(
     settings: UserWorkSettings,
+    lastReserveMillis: Long?,
+    totalPunchesCount: Int,
     onSaveSettings: (UserWorkSettings) -> Unit,
     onThemeChanged: (ThemeMode) -> Unit,
-    onSignOut: () -> Unit,
+    onOpenBiometricWizard: () -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onRestoreBackup: (Uri) -> Unit,
     onShowSnackbar: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val pontoColors = LocalPontoColors.current
-    val currentUser = remember { Firebase.auth.currentUser }
 
     var employeeName by remember(settings.employeeName) { mutableStateOf(settings.employeeName.orEmpty()) }
     var dailyShiftMinutes by remember(settings.dailyShiftMinutes) { mutableIntStateOf(settings.dailyShiftMinutes) }
@@ -91,6 +110,25 @@ fun ConfiguracoesScreen(
     var reminderBreakStart by remember(settings.reminderBreakStartMinute) { mutableIntStateOf(settings.reminderBreakStartMinute) }
     var reminderBreakEnd by remember(settings.reminderBreakEndMinute) { mutableIntStateOf(settings.reminderBreakEndMinute) }
     var reminderExit by remember(settings.reminderExitMinute) { mutableIntStateOf(settings.reminderExitMinute) }
+    var scheduledShiftEnabled by remember(settings.scheduledShiftEnabled) { mutableStateOf(settings.scheduledShiftEnabled) }
+    var scheduledStartMinute by remember(settings.scheduledStartMinute) { mutableIntStateOf(settings.scheduledStartMinute) }
+    var scheduledEndMinute by remember(settings.scheduledEndMinute) { mutableIntStateOf(settings.scheduledEndMinute) }
+
+    var hasNotifPerm by remember { mutableStateOf(ReminderScheduler.hasNotificationPermission(context)) }
+    var hasExactAlarmPerm by remember { mutableStateOf(ReminderScheduler.canScheduleExactAlarms(context)) }
+    var bioStatus by remember { mutableStateOf(BiometricHelper.checkStatus(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPerm = ReminderScheduler.hasNotificationPermission(context)
+                hasExactAlarmPerm = ReminderScheduler.canScheduleExactAlarms(context)
+                bioStatus = BiometricHelper.checkStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun buildCurrentSettings(): UserWorkSettings = settings.copy(
         employeeName = employeeName.trim().ifEmpty { null },
@@ -104,23 +142,48 @@ fun ConfiguracoesScreen(
         reminderEntryMinute = reminderEntry,
         reminderBreakStartMinute = reminderBreakStart,
         reminderBreakEndMinute = reminderBreakEnd,
-        reminderExitMinute = reminderExit
+        reminderExitMinute = reminderExit,
+        scheduledShiftEnabled = scheduledShiftEnabled,
+        scheduledStartMinute = scheduledStartMinute,
+        scheduledEndMinute = scheduledEndMinute
     )
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
+        hasNotifPerm = granted || ReminderScheduler.hasNotificationPermission(context)
+        if (hasNotifPerm) {
             remindersEnabled = true
             onSaveSettings(buildCurrentSettings().copy(remindersEnabled = true))
-            ReminderScheduler.sendTestNotification(context)
+            ReminderScheduler.sendTestNotificationNow(context)
         } else {
-            onShowSnackbar("Permissão de notificações não concedida.")
+            onShowSnackbar("Permissão de notificações negada. Ative nas configurações do Android.")
         }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackup(uri)
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onRestoreBackup(uri)
     }
 
     val previewCycle = remember(cycleResetDay) {
         CltCalculationEngine.getCyclePeriod(resetDay = cycleResetDay)
+    }
+
+    val reserveLabel = remember(lastReserveMillis) {
+        if (lastReserveMillis == null) {
+            "Será criada automaticamente ao salvar dados"
+        } else {
+            val fmt = SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale("pt", "BR"))
+            "Última reserva local: ${fmt.format(Date(lastReserveMillis))}"
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -131,9 +194,9 @@ fun ConfiguracoesScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Jornada & Turno Diário
+            // 1. Jornada, Turno e Horário Opcional de Atrasos
             item {
-                SettingsSectionCard(title = "Jornada de Trabalho e Intervalo") {
+                SettingsSectionCard(title = "Jornada, Intervalo e Atrasos CLT") {
                     OutlinedTextField(
                         value = employeeName,
                         onValueChange = { if (it.length <= 80) employeeName = it },
@@ -144,14 +207,14 @@ fun ConfiguracoesScreen(
                             .testTag("employee_name_input")
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     DurationConfigRow(
                         label = "Horas do Turno em 1 Dia",
                         minutes = dailyShiftMinutes,
                         step = 10,
-                        min = 60,
-                        max = 1440,
+                        min = 240,
+                        max = 720,
                         presets = listOf(360 to "6h", 440 to "7h20", 480 to "8h", 528 to "8h48", 720 to "12h"),
                         onChange = { dailyShiftMinutes = it }
                     )
@@ -162,15 +225,63 @@ fun ConfiguracoesScreen(
                         label = "Intervalo de Refeição",
                         minutes = mealBreakMinutes,
                         step = 15,
-                        min = 0,
-                        max = 360,
+                        min = 15,
+                        max = 180,
                         presets = listOf(15 to "15m", 30 to "30m", 60 to "1h", 90 to "1h30", 120 to "2h"),
                         onChange = { mealBreakMinutes = it }
                     )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    // Optional Start/End Shift Schedule for CLT Delay Calculation
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Definir horário de início e fim do turno",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Opcional • calcula atrasos pela tolerância CLT (5 min/batida, 10 min/dia).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = scheduledShiftEnabled,
+                            onCheckedChange = { scheduledShiftEnabled = it },
+                            modifier = Modifier.testTag("scheduled_shift_switch")
+                        )
+                    }
+
+                    if (scheduledShiftEnabled) {
+                        ReminderTimeRow("Horário de Início do Turno", scheduledStartMinute) {
+                            scheduledStartMinute = it
+                        }
+                        ReminderTimeRow("Horário de Encerramento", scheduledEndMinute) {
+                            scheduledEndMinute = it
+                        }
+                    }
                 }
             }
 
-            // 2. Regime Trabalhista CLT 2027 (Horas Extras vs Banco de Horas)
+            // 2. Regime Trabalhista CLT 2027
             item {
                 SettingsSectionCard(title = "Regime CLT Brasil 2027") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -232,12 +343,17 @@ fun ConfiguracoesScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
+                            Text(
+                                text = "• Tolerância de Atraso (Art. 58 §1º CLT): até 5 min/batida e 10 min/dia",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
                         }
                     }
                 }
             }
 
-            // 3. Reinício do Ciclo Mensal (Dia 10 padrão)
+            // 3. Reinício do Ciclo Mensal
             item {
                 SettingsSectionCard(title = "Fechamento do Ciclo Mensal") {
                     Row(
@@ -281,9 +397,9 @@ fun ConfiguracoesScreen(
                 }
             }
 
-            // 4. Notificações Inteligentes Diárias
+            // 4. Notificações Inteligentes (AlarmManager Exato + 10 min)
             item {
-                SettingsSectionCard(title = "Notificações Inteligentes") {
+                SettingsSectionCard(title = "Notificações e Alarmes de Ponto") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -302,12 +418,12 @@ fun ConfiguracoesScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "Lembretes diários de ponto",
+                                    text = "Alerta exato + aviso após 10 min",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Ignora feriados, domingos e batidas já realizadas.",
+                                    text = "Dispara no horário exato e avisa 10 min depois se esquecer (ignora domingos e feriados).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -316,7 +432,7 @@ fun ConfiguracoesScreen(
                         Switch(
                             checked = remindersEnabled,
                             onCheckedChange = { enabled ->
-                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                if (enabled && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 } else {
                                     remindersEnabled = enabled
@@ -326,6 +442,49 @@ fun ConfiguracoesScreen(
                         )
                     }
 
+                    // Live Notification & Exact Alarm Status Chips
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusIndicatorChip(
+                            ok = hasNotifPerm,
+                            label = if (hasNotifPerm) "Notificações: Permitidas" else "Notificações: Bloqueadas"
+                        )
+                        StatusIndicatorChip(
+                            ok = hasExactAlarmPerm,
+                            label = if (hasExactAlarmPerm) "Alarme Exato: Ativo" else "Alarme Exato: Desativado"
+                        )
+                    }
+
+                    if (!hasNotifPerm) {
+                        OutlinedButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    ReminderScheduler.openNotificationSettings(context)
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Conceder Permissão de Notificações")
+                        }
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasExactAlarmPerm) {
+                        OutlinedButton(
+                            onClick = { ReminderScheduler.openExactAlarmSettings(context) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Ativar Alarmes Exatos nas Configurações")
+                        }
+                    }
+
                     if (remindersEnabled) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                         ReminderTimeRow("Entrada", reminderEntry) { reminderEntry = it }
@@ -333,23 +492,48 @@ fun ConfiguracoesScreen(
                         ReminderTimeRow("Volta Intervalo", reminderBreakEnd) { reminderBreakEnd = it }
                         ReminderTimeRow("Saída do Turno", reminderExit) { reminderExit = it }
 
-                        OutlinedButton(
-                            onClick = {
-                                ReminderScheduler.sendTestNotification(context)
-                                onShowSnackbar("Notificação de teste enviada.")
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Testar Notificação Agora")
+                            OutlinedButton(
+                                onClick = {
+                                    val sent = ReminderScheduler.sendTestNotificationNow(context)
+                                    onShowSnackbar(
+                                        if (sent) "Notificação de teste enviada agora!"
+                                        else "Permita notificações primeiro para testar."
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("test_notification_now_button")
+                            ) {
+                                Text("Testar Agora", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val ok = ReminderScheduler.scheduleTestAlarmIn10Seconds(context)
+                                    onShowSnackbar(
+                                        if (ok) "Alarme de teste agendado para 10 segundos! Pode minimizar o app."
+                                        else "Permita notificações primeiro para testar o alarme."
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("test_alarm_10s_button")
+                            ) {
+                                Text("Alarme (10s)", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
             }
 
-            // 5. Segurança Biométrica & Modo Escuro Automático
+            // 5. Segurança Biométrica & Aparência
             item {
-                SettingsSectionCard(title = "Segurança e Aparência") {
+                SettingsSectionCard(title = "Biometria e Aparência") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -373,7 +557,7 @@ fun ConfiguracoesScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Digital ou reconhecimento facial para segurança.",
+                                    text = bioStatus.title,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -384,6 +568,18 @@ fun ConfiguracoesScreen(
                             onCheckedChange = { requireBiometrics = it },
                             modifier = Modifier.testTag("biometrics_switch")
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenBiometricWizard,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reopen_biometric_wizard_button")
+                    ) {
+                        Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Configurar ou Testar Digital / Rosto")
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
@@ -439,60 +635,102 @@ fun ConfiguracoesScreen(
                 }
             }
 
-            // Google Account & Sign-Out Card
+            // 6. Armazenamento Local, Reserva Automática & Backup JSON
             item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                SettingsSectionCard(title = "Dados Locais, Reserva e Backup JSON") {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Storage,
+                            contentDescription = null,
+                            tint = pontoColors.emerald,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column {
                             Text(
-                                text = settings.employeeName?.takeIf { it.isNotBlank() }
-                                    ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
-                                    ?: "Conta Conectada",
+                                text = "100% Local no Aparelho • $totalPunchesCount batidas salvas",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
-                            if (!settings.username.isNullOrBlank()) {
-                                Text(
-                                    text = "@${settings.username}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
                             Text(
-                                text = currentUser?.email ?: "Sincronização ativa na nuvem",
+                                text = reserveLabel,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+
+                    Text(
+                        text = "O PontoCert salva tudo em banco SQLite local com reserva automática em cache/arquivos privados. Exporte um arquivo JSON para guardar em segurança ou transferir de celular.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         OutlinedButton(
-                            onClick = onSignOut,
+                            onClick = {
+                                exportBackupLauncher.launch(LocalBackupManager.buildBackupFileName())
+                            },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("sign_out_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_json_backup_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = "Sair da conta",
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sair")
+                            Text("Exportar JSON", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("restore_json_backup_button")
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restaurar JSON", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun StatusIndicatorChip(ok: Boolean, label: String) {
+    val pontoColors = LocalPontoColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (ok) pontoColors.emeraldContainer else pontoColors.overtime50Container
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = if (ok) pontoColors.emerald else pontoColors.overtime50,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (ok) pontoColors.onEmeraldContainer else pontoColors.overtime50
+            )
         }
     }
 }

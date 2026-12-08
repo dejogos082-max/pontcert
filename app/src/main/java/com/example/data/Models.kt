@@ -1,10 +1,6 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import java.util.UUID
 
 enum class OvertimeMode(val labelPt: String, val shortLabel: String) {
     OVERTIME_PAY("Horas Extras (50% / 100%)", "Horas Extras"),
@@ -39,36 +35,30 @@ enum class PunchType(val labelPt: String, val shortLabel: String, val opensWorkI
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class UserWorkSettings(
-    @DocumentId val id: String = "profile",
-    val userId: String = "",
     val employeeName: String? = null,
-    val username: String? = null,
     val dailyShiftMinutes: Int = 480,
     val mealBreakMinutes: Int = 60,
     val cycleResetDay: Int = 10,
     val overtimeMode: String = OvertimeMode.OVERTIME_PAY.name,
-    val requireBiometrics: Boolean = true,
+    val requireBiometrics: Boolean = false,
     val themeMode: String = ThemeMode.SYSTEM.name,
     val remindersEnabled: Boolean = true,
     val reminderEntryMinute: Int = 480,
     val reminderBreakStartMinute: Int = 720,
     val reminderBreakEndMinute: Int = 780,
     val reminderExitMinute: Int = 1020,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val scheduledShiftEnabled: Boolean = false,
+    val scheduledStartMinute: Int = 480,
+    val scheduledEndMinute: Int = 1020,
+    val onboardingCompleted: Boolean = false
 ) {
     fun parsedOvertimeMode(): OvertimeMode = OvertimeMode.fromRaw(overtimeMode)
     fun parsedThemeMode(): ThemeMode = ThemeMode.fromRaw(themeMode)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class TimePunch(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = UUID.randomUUID().toString(),
     val epochMillis: Long = 0L,
     val dateKey: String = "",
     val punchType: String = PunchType.CLOCK_IN.name,
@@ -77,16 +67,13 @@ data class TimePunch(
     val addressLabel: String = "",
     val biometricVerified: Boolean = false,
     val manualEntry: Boolean = false,
-    val note: String? = null,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val note: String? = null
 ) {
     fun parsedPunchType(): PunchType = PunchType.fromRaw(punchType)
 }
 
 data class PunchRecord(
-    val punch: TimePunch,
-    val pendingSync: Boolean = false
+    val punch: TimePunch
 )
 
 sealed interface UiState<out T> {
