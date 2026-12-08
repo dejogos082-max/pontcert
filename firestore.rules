@@ -21,12 +21,27 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidUsername(name) {
+      return name is string && name.size() >= 3 && name.size() <= 30 && name.matches('^[a-z0-9._]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
 
     function existing() {
       return resource.data;
+    }
+
+    // --- Validation Helper: UsernameLookup ---
+    function isValidUsernameLookup(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.email is string &&
+             data.email.size() >= 5 &&
+             data.email.size() <= 254 &&
+             request.auth.token.email is string &&
+             data.email.lower() == request.auth.token.email.lower();
     }
 
     // --- Validation Helper: UserWorkSettings ---
@@ -61,7 +76,8 @@ service cloud.firestore {
              data.reminderExitMinute is int &&
              data.reminderExitMinute >= 0 &&
              data.reminderExitMinute <= 1439 &&
-             (!('employeeName' in data) || data.employeeName == null || (data.employeeName is string && data.employeeName.size() <= 80));
+             (!('employeeName' in data) || data.employeeName == null || (data.employeeName is string && data.employeeName.size() <= 80)) &&
+             (!('username' in data) || data.username == null || isValidUsername(data.username));
     }
 
     // --- Validation Helper: TimePunch ---
@@ -86,6 +102,27 @@ service cloud.firestore {
              (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 200));
     }
 
+    // --- Username Lookup Collection (Exact Get Only, No Listing, Immutable) ---
+    match /usernames/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidUsername(username) &&
+                       !exists(/databases/$(database)/documents/usernames/$(username)) &&
+                       incoming().keys().hasAll(['userId', 'email', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'createdAt']) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       isValidUsernameLookup(incoming());
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidUsername(username) &&
+                       existing().userId == request.auth.uid;
+    }
+
     // --- User Settings Collection ---
     match /users/{userId}/settings/{settingId} {
       allow get: if isOwner(userId) && isValidId(settingId);
@@ -100,7 +137,7 @@ service cloud.firestore {
                          'reminderExitMinute', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'employeeName', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
+                         'userId', 'employeeName', 'username', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
                          'overtimeMode', 'requireBiometrics', 'themeMode', 'remindersEnabled',
                          'reminderEntryMinute', 'reminderBreakStartMinute', 'reminderBreakEndMinute',
                          'reminderExitMinute', 'createdAt', 'updatedAt'
@@ -119,7 +156,7 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'employeeName', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
+                         'employeeName', 'username', 'dailyShiftMinutes', 'mealBreakMinutes', 'cycleResetDay',
                          'overtimeMode', 'requireBiometrics', 'themeMode', 'remindersEnabled',
                          'reminderEntryMinute', 'reminderBreakStartMinute', 'reminderBreakEndMinute',
                          'reminderExitMinute', 'updatedAt'

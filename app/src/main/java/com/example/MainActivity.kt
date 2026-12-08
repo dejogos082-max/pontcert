@@ -59,19 +59,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.AuthRepository
 import com.example.data.PontoRepository
 import com.example.data.ThemeMode
 import com.example.data.UiState
 import com.example.system.ReminderScheduler
 import com.example.ui.PontoViewModel
 import com.example.ui.auth.AuthScreen
-import com.example.ui.auth.signOutUser
 import com.example.ui.screens.ConfiguracoesScreen
 import com.example.ui.screens.HistoricoScreen
 import com.example.ui.screens.PontoScreen
@@ -150,7 +149,7 @@ private fun AuthenticatedPontoShell(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val authRepository = remember(appContext) { AuthRepository(appContext) }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -364,11 +363,10 @@ private fun AuthenticatedPontoShell(
                                         viewModel.updateThemeMode(data.settings, mode)
                                     },
                                     onSignOut = {
-                                        signOutUser(
-                                            credentialManager = credentialManager,
-                                            scope = scope,
-                                            onSignOutComplete = onSignedOut
-                                        )
+                                        scope.launch {
+                                            authRepository.signOut()
+                                            onSignedOut()
+                                        }
                                     },
                                     onShowSnackbar = { msg ->
                                         scope.launch { snackbarHostState.showSnackbar(msg) }

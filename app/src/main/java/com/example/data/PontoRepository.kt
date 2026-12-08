@@ -123,6 +123,10 @@ class PontoRepository(private val db: FirebaseFirestore) {
             val sanitizedBreak = settings.mealBreakMinutes.coerceIn(0, 360)
             val sanitizedReset = settings.cycleResetDay.coerceIn(1, 28)
             val sanitizedName = settings.employeeName?.trim()?.take(80)?.ifEmpty { null }
+            val sanitizedUsername = settings.username
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it.matches(Regex("^[a-z0-9._]{3,30}$")) }
 
             val existingSnap = try {
                 docRef.get().await()
@@ -148,11 +152,15 @@ class PontoRepository(private val db: FirebaseFirestore) {
                 if (sanitizedName != null) {
                     updateMap["employeeName"] = sanitizedName
                 }
+                if (sanitizedUsername != null) {
+                    updateMap["username"] = sanitizedUsername
+                }
                 docRef.update(updateMap.filterValues { it != null }).await()
             } else {
                 val createMap = mutableMapOf<String, Any?>(
                     "userId" to uid,
                     "employeeName" to sanitizedName,
+                    "username" to sanitizedUsername,
                     "dailyShiftMinutes" to sanitizedShift,
                     "mealBreakMinutes" to sanitizedBreak,
                     "cycleResetDay" to sanitizedReset,

@@ -1,5 +1,26 @@
 {
   "entities": {
+    "UsernameLookup": {
+      "title": "UsernameLookup",
+      "description": "Indice unico de nome de usuario para resolucao de login por @usuario no Firebase Auth (listagem bloqueada).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do colaborador dono deste nome de usuario."
+        },
+        "email": {
+          "type": "string",
+          "description": "E-mail autenticado associado a conta Firebase Auth."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor gerado via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "email", "createdAt"]
+    },
     "UserWorkSettings": {
       "title": "UserWorkSettings",
       "description": "Configuracoes de jornada CLT, ciclo mensal, modo Horas Extras ou Banco de Horas, biometria, tema e lembretes diarios do colaborador.",
@@ -12,6 +33,10 @@
         "employeeName": {
           "type": "string",
           "description": "Nome exibido no espelho de ponto em PDF."
+        },
+        "username": {
+          "type": "string",
+          "description": "Nome de usuario unico escolhido pelo colaborador (opcional)."
         },
         "dailyShiftMinutes": {
           "type": "integer",
@@ -158,6 +183,10 @@
     }
   },
   "firestore": {
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameLookup" },
+      "description": "Mapeamento unico de nome de usuario para e-mail usado apenas em lookup exato de login."
+    },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/UserWorkSettings" },
       "description": "Configuracoes de turno, CLT 2027, ciclo mensal e notificacoes do colaborador."

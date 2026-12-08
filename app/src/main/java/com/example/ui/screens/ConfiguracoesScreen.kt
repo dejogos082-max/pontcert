@@ -456,10 +456,19 @@ fun ConfiguracoesScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = currentUser?.displayName ?: "Conta Conectada",
+                                text = settings.employeeName?.takeIf { it.isNotBlank() }
+                                    ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: "Conta Conectada",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
+                            if (!settings.username.isNullOrBlank()) {
+                                Text(
+                                    text = "@${settings.username}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Text(
                                 text = currentUser?.email ?: "Sincronização ativa na nuvem",
                                 style = MaterialTheme.typography.bodySmall,

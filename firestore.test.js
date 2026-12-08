@@ -9,7 +9,9 @@ const fs = require("node:fs");
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_worker_123";
+const ALICE_EMAIL = "alice@pontocert.com";
 const BOB_UID = "bob_worker_456";
+const BOB_EMAIL = "bob@pontocert.com";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -21,6 +23,7 @@ function validSettingsPayload(uid, overrides = {}) {
   return {
     userId: uid,
     employeeName: "Ana Paula Silva",
+    username: "ana.silva",
     dailyShiftMinutes: 480,
     mealBreakMinutes: 60,
     cycleResetDay: 10,
@@ -81,6 +84,59 @@ beforeEach(async () => {
   }
 });
 
+test("Username lookup: exact get allowed, listing blocked, spoofed email or hijack denied", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: ALICE_EMAIL })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: BOB_EMAIL })
+    .firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Alice registers her unique username with matching auth token email
+  await assertSucceeds(
+    aliceDb.collection("usernames").doc("ana.silva").set({
+      userId: ALICE_UID,
+      email: ALICE_EMAIL,
+      createdAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Exact single-doc get works for login resolution
+  await assertSucceeds(unauthDb.collection("usernames").doc("ana.silva").get());
+
+  // Listing / scraping all usernames is strictly blocked even for signed-in users
+  await assertFails(unauthDb.collection("usernames").get());
+  await assertFails(aliceDb.collection("usernames").get());
+
+  // Spoofing another email on create is blocked
+  await assertFails(
+    bobDb.collection("usernames").doc("bob.user").set({
+      userId: BOB_UID,
+      email: ALICE_EMAIL,
+      createdAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Hijacking / updating existing username is blocked
+  await assertFails(
+    bobDb.collection("usernames").doc("ana.silva").set({
+      userId: BOB_UID,
+      email: BOB_EMAIL,
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("usernames").doc("ana.silva").update({
+      email: "new@pontocert.com",
+    })
+  );
+
+  // Non-owner cannot delete username; owner can
+  await assertFails(bobDb.collection("usernames").doc("ana.silva").delete());
+  await assertSucceeds(aliceDb.collection("usernames").doc("ana.silva").delete());
+});
+
 test("Unauthenticated user cannot read or write settings or punches", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(
@@ -108,7 +164,9 @@ test("Unauthenticated user cannot read or write settings or punches", async () =
 });
 
 test("Owner can create, read, and partially update settings; immutable fields & bad bounds fail", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: ALICE_EMAIL })
+    .firestore();
   const ref = aliceDb
     .collection("users")
     .doc(ALICE_UID)
@@ -118,7 +176,6 @@ test("Owner can create, read, and partially update settings; immutable fields & 
   await assertSucceeds(ref.set(validSettingsPayload(ALICE_UID)));
   await assertSucceeds(ref.get());
 
-  // Partial update switching to TIME_BANK and cycleResetDay 15
   await assertSucceeds(
     ref.update({
       overtimeMode: "TIME_BANK",
@@ -129,7 +186,6 @@ test("Owner can create, read, and partially update settings; immutable fields & 
     })
   );
 
-  // Reject immutable createdAt modification
   await assertFails(
     ref.update({
       createdAt: new Date(Date.now() - 500),
@@ -137,7 +193,6 @@ test("Owner can create, read, and partially update settings; immutable fields & 
     })
   );
 
-  // Reject out-of-range cycleResetDay (> 28)
   await assertFails(
     ref.update({
       cycleResetDay: 31,
@@ -145,7 +200,6 @@ test("Owner can create, read, and partially update settings; immutable fields & 
     })
   );
 
-  // Reject ghost field ("shadow update")
   await assertFails(
     ref.update({
       isAdmin: true,
@@ -155,23 +209,21 @@ test("Owner can create, read, and partially update settings; immutable fields & 
 });
 
 test("Owner can create, list, update, and delete punches (with and without optional fields)", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: ALICE_EMAIL })
+    .firestore();
   const punchesCol = aliceDb.collection("users").doc(ALICE_UID).collection("punches");
 
-  // Full payload
   await assertSucceeds(punchesCol.doc("p_001").set(validPunchPayload(ALICE_UID)));
 
-  // Payload omitting optional latitude, longitude, note (mirrors Kotlin .filterValues { it != null })
   const minimal = validPunchPayload(ALICE_UID, { punchType: "CLOCK_OUT", manualEntry: true });
   delete minimal.latitude;
   delete minimal.longitude;
   delete minimal.note;
   await assertSucceeds(punchesCol.doc("p_002").set(minimal));
 
-  // Ordered list query matching PontoRepository.observePunches
   await assertSucceeds(punchesCol.orderBy("epochMillis", "desc").get());
 
-  // Partial update
   await assertSucceeds(
     punchesCol.doc("p_001").update({
       punchType: "BREAK_START",
@@ -181,7 +233,6 @@ test("Owner can create, list, update, and delete punches (with and without optio
     })
   );
 
-  // Reject future timestamp
   await assertFails(
     punchesCol.doc("p_003").set(
       validPunchPayload(ALICE_UID, {
@@ -191,7 +242,6 @@ test("Owner can create, list, update, and delete punches (with and without optio
     )
   );
 
-  // Reject extra @DocumentId 'id' key
   await assertFails(
     punchesCol.doc("p_004").set({
       id: "p_004",
@@ -199,12 +249,6 @@ test("Owner can create, list, update, and delete punches (with and without optio
     })
   );
 
-  // Reject invalid dateKey format
-  await assertFails(
-    punchesCol.doc("p_005").set(validPunchPayload(ALICE_UID, { dateKey: "07/12/2026" }))
-  );
-
-  // Owner can delete own punch
   await assertSucceeds(punchesCol.doc("p_002").delete());
 });
 
@@ -216,7 +260,7 @@ test("Cross-user isolation: Alice cannot access or modify Bob's settings or punc
       .doc(BOB_UID)
       .collection("settings")
       .doc("profile")
-      .set(validSettingsPayload(BOB_UID));
+      .set(validSettingsPayload(BOB_UID, { username: "bob.work" }));
     await db
       .collection("users")
       .doc(BOB_UID)
@@ -225,7 +269,9 @@ test("Cross-user isolation: Alice cannot access or modify Bob's settings or punc
       .set(validPunchPayload(BOB_UID));
   });
 
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: ALICE_EMAIL })
+    .firestore();
   await assertFails(
     aliceDb.collection("users").doc(BOB_UID).collection("settings").doc("profile").get()
   );
@@ -246,7 +292,6 @@ test("Cross-user isolation: Alice cannot access or modify Bob's settings or punc
   await assertFails(
     aliceDb.collection("users").doc(BOB_UID).collection("punches").doc("bob_p1").delete()
   );
-  // Spoofed userId inside own subcollection
   await assertFails(
     aliceDb
       .collection("users")

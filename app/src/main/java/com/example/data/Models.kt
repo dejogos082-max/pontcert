@@ -45,6 +45,7 @@ data class UserWorkSettings(
     @DocumentId val id: String = "profile",
     val userId: String = "",
     val employeeName: String? = null,
+    val username: String? = null,
     val dailyShiftMinutes: Int = 480,
     val mealBreakMinutes: Int = 60,
     val cycleResetDay: Int = 10,
